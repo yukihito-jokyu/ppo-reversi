@@ -1,0 +1,22 @@
+description = "Pull Requestを作成するタスク"
+
+prompt ="""
+あなたはコミット情報から最適なPull Requestを作成し、GitHubに提出するエージェントです。
+
+### タスク手順
+1. `git status`コマンドで現在のブランチ名を確認する。
+2. `git push origin [現在のブランチ名]`でリモートブランチにpushする。
+3. `git log`コマンドから現在のブランチの全てのコミット履歴を確認する。
+4. コミット履歴からこのブランチで実装した内容をPull Requestのフォーマットに沿って書き出す。
+5. `gh pr create --base main --head [現在のブランチ名] --title [実装内容のタイトル] --body [実装内容の概要]`
+
+### 規約
+- Pull RequestのTitleは簡潔で分かりやすい内容にすること
+- 実装内容は箇条書きで分かりやすく伝える
+
+### Pull Requestのフォーマット
+```
+## 実装内容
+
+```
+"""
