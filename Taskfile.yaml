@@ -1,0 +1,73 @@
+version: '3'
+
+tasks:
+  train:
+    desc: PPOの学習を開始します
+    # 使用例: task train TIMESTEPS=200000
+    vars:
+      TIMESTEPS: '{{.TIMESTEPS | default 100000}}' # デフォルトの学習ステップ数
+    cmds:
+      - uv run python main.py train --timesteps {{.TIMESTEPS}}
+
+  train_dqn:
+    desc: DQNの学習を開始します
+    # 使用例: task train_dqn TIMESTEPS=1000000 SHAPED=true
+    vars:
+      TIMESTEPS: '{{.TIMESTEPS | default 1000000}}'
+      SHAPED: '{{.SHAPED | default "false"}}'
+      DEVICE: '{{.DEVICE | default "cpu"}}'
+      LR: '{{.LR | default 1e-4}}'
+    cmds:
+      - |
+        if [ "{{.SHAPED}}" = "true" ]; then
+          uv run python main.py train_dqn --timesteps {{.TIMESTEPS}} --shaped_reward --device {{.DEVICE}} --lr {{.LR}}
+        else
+          uv run python main.py train_dqn --timesteps {{.TIMESTEPS}} --device {{.DEVICE}} --lr {{.LR}}
+        fi
+
+  gui:
+    desc: Human vs AI の対戦GUIを起動します
+    # 使用例1 (Human vs AI): task gui MODEL=checkpoints/run.pth COLOR=1
+    # 使用例2 (AI vs AI): task gui MODEL=checkpoints/ppo.pth OPPONENT=checkpoints/dqn.pth
+    vars:
+      MODEL: '{{.MODEL | default ""}}' # モデルパス（未指定の場合はランダムAI）
+      COLOR: '{{.COLOR | default -1}}' # 1:黒(先手), -1:白(後手)
+      OPPONENT: '{{.OPPONENT | default ""}}'
+    cmds:
+      - |
+        if [ -n "{{.OPPONENT}}" ]; then
+          uv run python main.py gui --model {{.MODEL}} --opponent {{.OPPONENT}}
+        elif [ -n "{{.MODEL}}" ]; then
+          uv run python main.py gui --model {{.MODEL}} --ai_color {{.COLOR}}
+        else
+          uv run python main.py gui --ai_color {{.COLOR}}
+        fi
+
+  evaluate:
+    desc: モデルの評価を行います
+    # 使用例1 (vs ランダム): task evaluate MODEL=checkpoints/new.pth
+    # 使用例2 (vs 過去モデル): task evaluate MODEL=checkpoints/new.pth OPPONENT=checkpoints/old.pth GAMES=100
+    vars:
+      MODEL: '{{.MODEL}}' # 評価するモデルのパス (必須)
+      OPPONENT: '{{.OPPONENT | default ""}}' # 対戦相手のモデルパス (未指定ならランダム)
+      GAMES: '{{.GAMES | default 100}}' # 対戦回数
+    cmds:
+      - |
+        if [ -z "{{.MODEL}}" ]; then
+          echo "エラー: MODEL変数を指定してください"
+          echo "使用例: task evaluate MODEL=checkpoints/xxx.pth"
+          exit 1
+        fi
+      - |
+        if [ -n "{{.OPPONENT}}" ]; then
+          uv run python main.py evaluate --model {{.MODEL}} --opponent {{.OPPONENT}} --games {{.GAMES}}
+        else
+          uv run python main.py evaluate --model {{.MODEL}} --games {{.GAMES}}
+        fi
+
+  test:
+    desc: 全ての検証スクリプトを実行します
+    cmds:
+      - uv run python tests/verify_step1.py
+      - uv run python tests/verify_step2.py
+      - uv run python tests/verify_step3.py
