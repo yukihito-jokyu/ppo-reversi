@@ -6,8 +6,15 @@ tasks:
     # 使用例: task train TIMESTEPS=200000
     vars:
       TIMESTEPS: '{{.TIMESTEPS | default 100000}}' # デフォルトの学習ステップ数
+      SAVE_INTERVAL: '{{.SAVE_INTERVAL | default 10000}}'
+      LOAD: '{{.LOAD | default ""}}'
+      OPPONENT: '{{.OPPONENT | default ""}}'
     cmds:
-      - uv run python main.py train --timesteps {{.TIMESTEPS}}
+      - |
+        CMD="uv run python main.py train --timesteps {{.TIMESTEPS}} --save_interval {{.SAVE_INTERVAL}}"
+        if [ -n "{{.LOAD}}" ]; then CMD="$CMD --load {{.LOAD}}"; fi
+        if [ -n "{{.OPPONENT}}" ]; then CMD="$CMD --opponent {{.OPPONENT}}"; fi
+        eval $CMD
 
   train_dqn:
     desc: DQNの学習を開始します
@@ -25,20 +32,33 @@ tasks:
           uv run python main.py train_dqn --timesteps {{.TIMESTEPS}} --device {{.DEVICE}} --lr {{.LR}}
         fi
 
+  find_best:
+    desc: チェックポイント内の最強モデルを探索します
+    # 使用例: task find_best DIR=checkpoints/run_id
+    DIR: '{{.DIR | default ""}}'
+    cmds:
+      - uv run python tools/find_strongest.py {{.DIR}}
+
   gui:
     desc: Human vs AI の対戦GUIを起動します
     # 使用例1 (Human vs AI): task gui MODEL=checkpoints/run.pth COLOR=1
     # 使用例2 (AI vs AI): task gui MODEL=checkpoints/ppo.pth OPPONENT=checkpoints/dqn.pth
+    # Debugモード (Human vs AI): task gui MODEL=checkpoints/run.pth DEBUG=true
     vars:
       MODEL: '{{.MODEL | default ""}}' # モデルパス（未指定の場合はランダムAI）
       COLOR: '{{.COLOR | default -1}}' # 1:黒(先手), -1:白(後手)
       OPPONENT: '{{.OPPONENT | default ""}}'
+      DEBUG: '{{.DEBUG | default "false"}}'
     cmds:
       - |
         if [ -n "{{.OPPONENT}}" ]; then
           uv run python main.py gui --model {{.MODEL}} --opponent {{.OPPONENT}}
         elif [ -n "{{.MODEL}}" ]; then
-          uv run python main.py gui --model {{.MODEL}} --ai_color {{.COLOR}}
+          if [ "{{.DEBUG}}" = "true" ] || [ "{{.DEBUG}}" = "ture" ]; then
+             uv run python main.py gui --model {{.MODEL}} --ai_color {{.COLOR}} --debug
+          else
+             uv run python main.py gui --model {{.MODEL}} --ai_color {{.COLOR}}
+          fi
         else
           uv run python main.py gui --ai_color {{.COLOR}}
         fi

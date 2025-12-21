@@ -122,18 +122,59 @@ class OthelloGUI:
                 center = (c * self.sq_size + self.sq_size // 2, r * self.sq_size + self.sq_size // 2)
                 pygame.draw.circle(self.screen, self.YELLOW_HIGHLIGHT, center, 5)
 
-        # Draw Q-values
-        if q_values is not None:
-            for r in range(self.rows):
-                for c in range(self.cols):
-                    q = q_values[r, c]
-                    # Only show for valid empty spots or all?
-                    # Show all makes it busy, showing valid moves is better.
-                    if valid_moves is not None and valid_moves[r, c]:
-                       text_surf = self.font.render(f"{q:.2f}", True, (255, 0, 0))
-                       # Center text
-                       text_rect = text_surf.get_rect(center=(c * self.sq_size + self.sq_size // 2, r * self.sq_size + self.sq_size // 2))
-                       self.screen.blit(text_surf, text_rect)
+        # Draw Q-values / Heatmap
+        if q_values is not None and valid_moves is not None:
+            # Normalize if needed
+            # PPO: already 0-1 (mostly)
+            # DQN: unbounded float
+            
+            # Extract valid values for normalization
+            valid_indices = np.where(valid_moves)
+            valid_vals = []
+            if len(valid_indices[0]) > 0:
+                valid_vals = q_values[valid_moves].flatten()
+            
+            min_val = np.min(valid_vals) if len(valid_vals) > 0 else 0
+            max_val = np.max(valid_vals) if len(valid_vals) > 0 else 1
+            
+            # Avoid divide by zero
+            if max_val == min_val:
+                max_val = min_val + 1e-6
+
+            for r, c in zip(*valid_indices):
+                val = q_values[r, c]
+                
+                # Normalize to 0-1
+                # If PPO (prob), it's already 0-1, but min-max spreading helps visualize relative diffs even if all low.
+                # User asked for "Highlight high values".
+                # PPO probs form a distribution summing to 1.
+                # DQN Q-values are absolute.
+                
+                # Let's try Min-Max normalization for BOTH to maximize contrast.
+                norm_val = (val - min_val) / (max_val - min_val)
+                norm_val = np.clip(norm_val, 0.0, 1.0)
+                
+                # Color Map: Blue (Low) -> Red (High)
+                # Simple interpolation
+                # 0.0 -> (0, 0, 255)
+                # 0.5 -> (255, 255, 0) ? Or just Blue-Red gradient
+                # Let's do Blue -> Red
+                red = int(255 * norm_val)
+                blue = int(255 * (1 - norm_val))
+                color = (red, 0, blue)
+                
+                center = (c * self.sq_size + self.sq_size // 2, r * self.sq_size + self.sq_size // 2)
+                
+                # Draw filled circle (heatmap)
+                pygame.draw.circle(self.screen, color, center, self.sq_size // 3)
+                
+                # Highlight valid move ring on top for structure
+                pygame.draw.circle(self.screen, self.YELLOW_HIGHLIGHT, center, self.sq_size // 3 + 2, 2)
+
+                # Text
+                text_surf = self.font.render(f"{val:.2f}", True, self.WHITE) # White text on colored bg
+                text_rect = text_surf.get_rect(center=center)
+                self.screen.blit(text_surf, text_rect)
 
         # Draw Score and Labels
         black_score = np.sum(board == 1)
@@ -220,8 +261,24 @@ class OthelloGUI:
                      obs_tensor = torch.tensor(obs).unsqueeze(0).float()
 
                 mask = torch.tensor(valid_moves.flatten(), dtype=torch.bool).unsqueeze(0)
-                action_idx, _, _, _ = model.get_action(obs_tensor, mask, deterministic=True)
-                return action_idx.item(), None
+                
+                # Calculate Probabilities for Display
+                logits, value = model(obs_tensor)
+                
+                # Mask invalid moves
+                HUGE_NEG = -1e9
+                # If mask is (1, 64) and logits is (1, 64)
+                logits = torch.where(mask, logits, torch.tensor(HUGE_NEG, device=logits.device))
+                
+                # Probabilities
+                probs = torch.nn.functional.softmax(logits, dim=1)
+                display_q = probs.squeeze().detach().numpy().reshape(8, 8)
+                
+                # Get Action (Deterministic for GUI usually, but maybe stochastic?)
+                # Evaluating usually implies deterministic (argmax of probs)
+                action_idx = torch.argmax(probs, dim=1)
+                
+                return action_idx.item(), display_q
 
     def show_game_over_screen(self, winner):
         if winner == 1:
@@ -269,7 +326,7 @@ class OthelloGUI:
                         return "quit"
             pygame.time.wait(100)
 
-    def run_human_vs_ai(self, ai_player=-1): # AI defaults to White (-1)
+    def run_human_vs_ai(self, ai_player=-1, debug=False): # AI defaults to White (-1)
         # Main Loop
         app_running = True
         
@@ -307,8 +364,45 @@ class OthelloGUI:
                 b_label = "Human" if ai_player == -1 else f"AI ({self.model_type})"
                 w_label = f"AI ({self.model_type})" if ai_player == -1 else "Human"
                 
-                self.draw_board(valid_moves if current_player != ai_player else None, black_label=b_label, white_label=w_label)
-                pygame.display.flip()
+                display_q = None
+                
+                # Debug Visualization (Show what AI thinks even only for current player)
+                if debug and self.model and not self.env.game.is_terminal():
+                     # Calculate evaluation for CURRENT player
+                     # Note: _get_model_action uses current_player logic
+                     # User Request: Show ONLY for AI turn
+                     if current_player == ai_player and np.any(valid_moves):
+                         _, display_q = self._get_model_action(self.model, self.model_type, self.obs, valid_moves, current_player)
+
+                # If debug is on, we want to show the heatmap, which strictly requires valid_moves to be passed to draw_board.
+                # So we pass valid_moves if (Human Turn OR Debug Mode).
+                show_moves = valid_moves if (current_player != ai_player or debug) else None
+                self.draw_board(show_moves, q_values=display_q, black_label=b_label, white_label=w_label)
+                
+                # If Debug, show "Next" button and wait for click during AI turn
+                if debug and current_player == ai_player and not self.env.game.is_terminal():
+                    btn_rect = self.draw_controls()
+                    pygame.display.flip()
+                    
+                    waiting_for_next = True
+                    while waiting_for_next:
+                        for event in pygame.event.get():
+                            if event.type == pygame.QUIT:
+                                app_running = False
+                                game_running = False
+                                waiting_for_next = False
+                            
+                            if event.type == pygame.MOUSEBUTTONDOWN:
+                                x, y = event.pos
+                                if btn_rect.collidepoint(x, y):
+                                    waiting_for_next = False
+                        
+                        if not app_running: break
+                        pygame.time.wait(50)
+                else:
+                    pygame.display.flip()
+                
+                if not app_running: break
                 
                 if not np.any(valid_moves) and not self.env.game.is_terminal():
                      # Pass handling (auto-skip loop iteration essentially)
@@ -318,7 +412,10 @@ class OthelloGUI:
                 if current_player == ai_player and not self.env.game.is_terminal():
                     # AI makes move
                     pygame.event.pump() # Keep window responsive
-                    time.sleep(0.5) # Thinking time
+                    
+                    # If NOT debug, we sleep. If debug, we already waited for click above.
+                    if not debug:
+                        time.sleep(0.5) # Thinking time
                     
                     if self.model:
                         with torch.no_grad():
@@ -385,12 +482,25 @@ class OthelloGUI:
             self.obs, _ = self.env.reset()
             current_q_display = None
             
+            # Pre-calculate for the FIRST turn
+            current_player = self.env.current_player
+            valid_moves = self.env.game.get_valid_moves(current_player)
+            active_model = self.model if current_player == 1 else self.opponent_model
+            active_type = self.model_type if current_player == 1 else self.opponent_type
+            
+            pending_action = None
+            current_q_display = None
+            
+            if active_model and not self.env.game.is_terminal() and np.any(valid_moves):
+                 pending_action, current_q_display = self._get_model_action(active_model, active_type, self.obs, valid_moves, current_player)
+            
             while game_running:
-                # 1. State Check
+                # 1. State Check (Terminal)
                 if self.env.game.is_terminal():
                     winner = self.env.game.get_winner()
                     print(f"Game Over! Winner: {winner}")
                     self.draw_board()
+                    # Just in case, show final board
                     pygame.display.flip()
                     pygame.time.wait(500)
                     result = self.show_game_over_screen(winner)
@@ -398,30 +508,20 @@ class OthelloGUI:
                     game_running = False
                     continue
                 
-                current_player = self.env.current_player
-                valid_moves = self.env.game.get_valid_moves(current_player)
+                # Check for Pass logic (No valid moves but game not over)
+                # OthelloEnv step() automatically switches turn if current has no moves.
+                # However, we need to detect if we ARE in a state where we should display "Pass" or just skip?
+                # If valid_moves is empty here, it means the previous step didn't switch to a player with moves?
+                # No, env.step guarantees next player has moves or game over.
+                # So valid_moves should NOT be empty here unless game over.
                 
-                # Check pass
-                if not np.any(valid_moves):
-                     # Pass logic
-                     # Normally env step handles turn switch if no moves, 
-                     # but here we are manual. 
-                     # Actually step() does switch turn if pass.
-                     # But we can't call step() without action.
-                     # Wait, env.step logic: if next player has no moves, loop back.
-                     # BUT OthelloEnv.step handles TURN SWITCHING.
-                     # If current player HAS NO MOVES, the game logic (env) would have skipped them 
-                     # in the PREVIOUS step call, unless it's start of game?
-                     # No, env.step(action) -> switches to next player who has moves.
-                     # So if we are here, current_player MUST have moves.
-                     pass
-
                 # Draw
-                btn_rect = self.draw_controls()
-                # If we have Q values from previous computation (for current state), show them?
-                # Actually we compute Q values when we are about to move.
-                self.draw_board(valid_moves, current_q_display, black_label=self.model_type, white_label=self.opponent_type) # Draw board
-                self.draw_controls() # Draw button on top
+                # Ensure we use labels correctly
+                b_label = f"{self.model_type}"
+                w_label = f"{self.opponent_type}"
+                self.draw_board(valid_moves, current_q_display, black_label=b_label, white_label=w_label) 
+                
+                btn_rect = self.draw_controls() # Draw button on top
                 
                 # Turn Info
                 info_text = f"Turn: {'Black (1)' if current_player==1 else 'White (-1)'}"
@@ -446,25 +546,32 @@ class OthelloGUI:
                                 # Execute Move
                                 waiting_input = False
                                 
-                                # Decide which model
-                                active_model = self.model if current_player == 1 else self.opponent_model
-                                active_type = self.model_type if current_player == 1 else self.opponent_type
-                                
-                                action = None
-                                current_q_display = None
-                                
-                                if active_model:
-                                    action, q_map = self._get_model_action(active_model, active_type, self.obs, valid_moves, current_player)
-                                    current_q_display = q_map
+                                if pending_action is not None:
+                                    self.obs, reward, terminated, truncated, _ = self.env.step(pending_action)
+                                    print(f"Player {current_player} plays: {divmod(pending_action, 8)}")
                                 else:
-                                    # Random
-                                    indices = np.argwhere(valid_moves.flatten())
-                                    if len(indices) > 0:
-                                        action = np.random.choice(indices.flatten())
+                                    # Fallback for Random or No Model
+                                    # If no pending action but valid moves exist (Random Agent)
+                                    if not active_model:
+                                         indices = np.argwhere(valid_moves.flatten())
+                                         if len(indices) > 0:
+                                            action = np.random.choice(indices.flatten())
+                                            self.obs, reward, terminated, truncated, _ = self.env.step(action)
+                                            print(f"Player {current_player} (Random) plays: {divmod(action, 8)}")
                                 
-                                if action is not None:
-                                    self.obs, reward, terminated, truncated, _ = self.env.step(action)
-                                    print(f"Player {current_player} plays: {divmod(action, 8)}")
+                                # Prepare for NEXT Turn
+                                if not terminated and not self.env.game.is_terminal():
+                                    current_player = self.env.current_player
+                                    valid_moves = self.env.game.get_valid_moves(current_player)
+                                    active_model = self.model if current_player == 1 else self.opponent_model
+                                    active_type = self.model_type if current_player == 1 else self.opponent_type
+                                    
+                                    pending_action = None
+                                    current_q_display = None
+                                    
+                                    if active_model and np.any(valid_moves):
+                                        pending_action, current_q_display = self._get_model_action(active_model, active_type, self.obs, valid_moves, current_player)
+
                                 
                     clock.tick(30)
                     if not app_running: break

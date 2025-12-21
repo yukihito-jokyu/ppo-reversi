@@ -29,7 +29,21 @@ def train(args):
             print(f"Loaded model from {args.load}")
     
     agent = PPOAgent(model, device=args.device)
-    trainer = Trainer(agent, env)
+    
+    # Load Opponent if specified
+    opponent_agent = None
+    opponent_type = None
+    if args.opponent:
+        from src.evaluate import load_model
+        opponent_model, opponent_type = load_model(args.opponent, device=args.device)
+        if opponent_model:
+            print(f"Opponent loaded: {args.opponent} ({opponent_type})")
+            opponent_agent = opponent_model
+        else:
+            print(f"Error: Failed to load opponent from {args.opponent}")
+            sys.exit(1)
+
+    trainer = Trainer(agent, env, opponent=opponent_agent, opponent_type=opponent_type)
     
     trainer.train(
         total_timesteps=args.timesteps,
@@ -43,7 +57,7 @@ def gui(args):
     if args.opponent:
         gui.run_model_vs_model()
     else:
-        gui.run_human_vs_ai(ai_player=args.ai_color) # -1=White, 1=Black
+        gui.run_human_vs_ai(ai_player=args.ai_color, debug=args.debug) # -1=White, 1=Black
 
 def train_dqn(args):
     env = OthelloDQNEnv(use_shaped_reward=args.shaped_reward)
@@ -74,6 +88,7 @@ def main():
     train_parser.add_argument("--save_interval", type=int, default=10000)
     train_parser.add_argument("--device", type=str, default="cpu")
     train_parser.add_argument("--load", type=str, default=None, help="Path to checkpoint load")
+    train_parser.add_argument('--opponent', type=str, default=None, help='Path to opponent model (PPO or DQN). If set, trains against this fixed opponent.')
     
     # Train DQN command
     dqn_parser = subparsers.add_parser("train_dqn", help="Train DQN model")
@@ -93,6 +108,7 @@ def main():
     gui_parser.add_argument("--model", type=str, default=None, help="Path to model checkpoint")
     gui_parser.add_argument("--opponent", type=str, default=None, help="Path to opponent model (optional)")
     gui_parser.add_argument("--ai_color", type=int, default=-1, help="AI color: 1 for Black, -1 for White (default)")
+    gui_parser.add_argument("--debug", action="store_true", help="Show model evaluation in Human vs AI mode")
 
     # Evaluate command
     eval_parser = subparsers.add_parser("evaluate", help="Evaluate model against Random Agent or another model")
