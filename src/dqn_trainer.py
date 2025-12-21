@@ -24,6 +24,9 @@ class DQNTrainer:
         self.log_lengths = []
         self.log_losses = []
         
+        # Best Model Tracking
+        self.best_avg_reward = -float('inf')
+        
     def train(self, total_timesteps, target_update_freq=1000, save_interval=10000, 
               epsilon_start=1.0, epsilon_end=0.1, epsilon_decay=100000):
         
@@ -136,7 +139,8 @@ class DQNTrainer:
                 self.log_losses.append(loss)
                 
             # --- Logging ---
-            if steps_done % 1000 == 0: # Log every 1000 steps roughly
+            log_interval = 100 # Log every 100 steps
+            if steps_done % log_interval == 0 or steps_done == total_timesteps: 
                  avg_len = np.mean(episode_lengths[-10:]) if episode_lengths else 0
                  # For rewards, if we store Winner (1/-1), avg is "Advantage".
                  # If we want Win Rate for Black? 
@@ -150,7 +154,17 @@ class DQNTrainer:
                  self.log_lengths.append(avg_len)
                  
                  last_loss = self.log_losses[-1] if self.log_losses else 0
-                 pbar.set_description(f"Step {steps_done} | Loss: {last_loss:.4f} | AvgRew: {avg_rew:.2f}")
+                 
+                 # Check for Best Model
+                 # Only consider "Best" if we have enough episodes to form a stable average (e.g. at least 10)
+                 if len(episode_rewards) >= 10:
+                     if avg_rew > self.best_avg_reward:
+                         self.best_avg_reward = avg_rew
+                         best_path = os.path.join(self.run_dir, "best_model.pth")
+                         self.agent.save(best_path)
+                         # print(f"New Best Model Saved! AvgRew: {avg_rew:.2f}")
+
+                 pbar.set_description(f"Step {steps_done} | Loss: {last_loss:.4f} | AvgRew: {avg_rew:.2f} | Best: {self.best_avg_reward:.2f}")
 
             # --- Target Update ---
             if steps_done % target_update_freq == 0:
